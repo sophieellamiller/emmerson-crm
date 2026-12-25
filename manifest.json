@@ -1,0 +1,9 @@
+{
+  "name": "Emmerson Jewels Studio",
+  "short_name": "Emmerson",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#faf8f5",
+  "theme_color": "#c9a96e",
+  "icons": []
+}

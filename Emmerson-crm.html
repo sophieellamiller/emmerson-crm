@@ -1,0 +1,868 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Emmerson Jewels Studio</title>
+  <meta name="description" content="Client management for Emmerson Jewels"/>
+  <meta name="theme-color" content="#c9a96e"/>
+  <link rel="manifest" href="manifest.json"/>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='%23c9a96e' d='M12 2L2 9l10 13L22 9z'/></svg>"/>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #faf8f5; font-family: Georgia, 'Times New Roman', serif; }
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-track { background: #f5ede0; }
+    ::-webkit-scrollbar-thumb { background: #c9a96e; border-radius: 3px; }
+    @keyframes pulse-red { 0%,100%{box-shadow:0 0 0 10px rgba(176,80,80,0.15)} 50%{box-shadow:0 0 0 18px rgba(176,80,80,0.03)} }
+    @keyframes spin { from{transform:rotate(0deg)} to{transform:rotate(360deg)} }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    const SUPA_URL = "https://bqjpbbbbgygsxvtelbhp.supabase.co";
+    const SUPA_KEY = "sb_publishable_Wil1YpZ16Dc_Lzq1f9G4Xg_J4ZTUVzU";
+    const sb = supabase.createClient(SUPA_URL, SUPA_KEY);
+    const STATUS_COLORS = {
+      "New Inquiry": "#c9a96e",
+      "In Progress": "#8b6914",
+      "With Manufacturer": "#5a7a5a",
+      "Ready for Pickup": "#4a6fa5",
+      "Completed": "#888",
+      "On Hold": "#b05050",
+    };
+    const PIECE_TYPES = ["Ring","Necklace","Bracelet","Earrings","Pendant","Brooch","Anklet","Other"];
+    const METALS = ["14K Yellow Gold","14K White Gold","14K Rose Gold","18K Yellow Gold","18K White Gold","Platinum","Silver","Mixed Metals"];
+    const PROJECT_TYPES = ["Repurpose / Heirloom Reset","Custom Design (New)","Repair / Restoration","Puffy Letter / Signature Piece","Engagement Ring","Other"];
+
+    function gemId() { return Date.now().toString(36) + Math.random().toString(36).slice(2,6); }
+    function daysUntil(dateStr) {
+      if (!dateStr) return null;
+      return Math.ceil((new Date(dateStr) - new Date()) / 86400000);
+    }
+    function formatDate(dateStr) {
+      if (!dateStr) return "—";
+      return new Date(dateStr).toLocaleDateString("en-CA", { month: "short", day: "numeric", year: "numeric" });
+    }
+    const defaultClient = () => ({
+      id: gemId(), name: "", email: "", phone: "", status: "New Inquiry",
+      projectType: "Custom Design (New)", pieceType: [], metal: "", description: "",
+      heirloomDetails: "", hasHeirloom: false, budget: "", consultDate: "",
+      consultNotes: "", deadline: "", manufacturerFollowUpDate: "", manufacturerNotes: "",
+      nextFollowUp: "", notes: "", photos: [], inspoPhotos: [],
+      createdAt: new Date().toISOString(), timeline: [],
+    });
+
+    const Pill = ({ label, color }) => (
+      React.createElement('span', { style: { background: color+"22", color, border: `1px solid ${color}55`, borderRadius: 20, padding: "2px 10px", fontSize: 11, fontWeight: 600, whiteSpace: "nowrap" } }, label)
+    );
+    const Diamond = () => React.createElement('svg', { width:12, height:12, viewBox:"0 0 24 24", fill:"currentColor", style:{opacity:0.5} },
+      React.createElement('path', { d:"M12 2L2 9l10 13L22 9z" })
+    );
+
+    function App() {
+      const [clients, setClients] = useState([]);
+      const [view, setView] = useState("dashboard");
+      const [selectedId, setSelectedId] = useState(null);
+      const [draft, setDraft] = useState(null);
+      const [search, setSearch] = useState("");
+      const [filterStatus, setFilterStatus] = useState("All");
+      const [notifications, setNotifications] = useState([]);
+      const [tab, setTab] = useState("details");
+      const [showNotifPanel, setShowNotifPanel] = useState(false);
+      const [showVoice, setShowVoice] = useState(false);
+      const [lightbox, setLightbox] = useState(null);
+      const [syncStatus, setSyncStatus] = useState("connecting");
+
+      useEffect(() => {
+        sb.from("clients").select("*").order("created_at", { ascending: false }).then(({ data, error }) => {
+          if (!error && data) {
+            const loaded = data.map(r => ({ ...r.data, id: r.id }));
+            setClients(loaded);
+            buildNotifications(loaded);
+            setSyncStatus("live");
+          } else { setSyncStatus("error"); }
+        });
+        const channel = sb.channel("clients-realtime")
+          .on("postgres_changes", { event: "*", schema: "public", table: "clients" }, payload => {
+            if (payload.eventType === "INSERT") {
+              const c = { ...payload.new.data, id: payload.new.id };
+              setClients(prev => { if (prev.find(x => x.id === c.id)) return prev; return [c, ...prev]; });
+            } else if (payload.eventType === "UPDATE") {
+              const c = { ...payload.new.data, id: payload.new.id };
+              setClients(prev => prev.map(x => x.id === c.id ? c : x));
+            } else if (payload.eventType === "DELETE") {
+              setClients(prev => prev.filter(x => x.id !== payload.old.id));
+            }
+          })
+          .subscribe(status => {
+            if (status === "SUBSCRIBED") setSyncStatus("live");
+            else if (status === "CLOSED" || status === "CHANNEL_ERROR") setSyncStatus("error");
+          });
+        return () => sb.removeChannel(channel);
+      }, []);
+
+      useEffect(() => { buildNotifications(clients); }, [clients]);
+
+      function buildNotifications(cls) {
+        const notifs = [];
+        cls.forEach(c => {
+          const dl = daysUntil(c.deadline);
+          if (dl !== null && dl <= 14 && dl >= 0)
+            notifs.push({ id: c.id+"_dl", clientId: c.id, type:"deadline", label:`${c.name}'s deadline in ${dl} day${dl!==1?"s":""}`, urgency: dl<=3?"high":dl<=7?"med":"low" });
+          const mf = daysUntil(c.manufacturerFollowUpDate);
+          if (mf !== null && mf <= 7 && mf >= 0)
+            notifs.push({ id: c.id+"_mf", clientId: c.id, type:"manufacturer", label:`Follow up with manufacturer re: ${c.name} in ${mf} day${mf!==1?"s":""}`, urgency: mf<=1?"high":mf<=3?"med":"low" });
+          const fu = daysUntil(c.nextFollowUp);
+          if (fu !== null && fu <= 3 && fu >= 0)
+            notifs.push({ id: c.id+"_fu", clientId: c.id, type:"followup", label:`Client follow-up for ${c.name} in ${fu} day${fu!==1?"s":""}`, urgency: fu===0?"high":"med" });
+          const co = daysUntil(c.consultDate);
+          if (co !== null && co <= 2 && co >= 0)
+            notifs.push({ id: c.id+"_co", clientId: c.id, type:"consult", label:`Consult with ${c.name} ${co===0?"TODAY":`in ${co} day${co!==1?"s":""}`}`, urgency: co===0?"high":"med" });
+        });
+        notifs.sort((a,b)=>(a.urgency==="high"?0:a.urgency==="med"?1:2)-(b.urgency==="high"?0:b.urgency==="med"?1:2));
+        setNotifications(notifs);
+      }
+
+      const selected = clients.find(c => c.id === selectedId);
+
+      async function saveClient(data) {
+        const { id, ...rest } = data;
+        const existing = clients.find(c => c.id === id);
+        if (existing) {
+          await sb.from("clients").update({ data: rest }).eq("id", id);
+          setClients(prev => prev.map(c => c.id === id ? data : c));
+        } else {
+          const { data: row } = await sb.from("clients").insert({ data: rest }).select().single();
+          if (row) data.id = row.id;
+          setClients(prev => [data, ...prev]);
+        }
+        setDraft(null);
+      }
+
+      async function deleteClient(id) {
+        await sb.from("clients").delete().eq("id", id);
+        setClients(prev => prev.filter(c => c.id !== id));
+        setView("list"); setSelectedId(null);
+      }
+
+      async function addTimelineEntry(clientId, entry) {
+        const c = clients.find(x => x.id === clientId);
+        if (!c) return;
+        const updated = { ...c, timeline: [...(c.timeline||[]), { id: gemId(), date: new Date().toISOString(), ...entry }] };
+        const { id, ...rest } = updated;
+        await sb.from("clients").update({ data: rest }).eq("id", id);
+        setClients(prev => prev.map(x => x.id === clientId ? updated : x));
+      }
+
+      const filtered = clients.filter(c => {
+        const ms = c.name.toLowerCase().includes(search.toLowerCase()) || (c.email||"").toLowerCase().includes(search.toLowerCase());
+        const mst = filterStatus==="All" || c.status===filterStatus;
+        return ms && mst;
+      });
+
+      const S = {
+        app: { fontFamily:"'Georgia','Times New Roman',serif", minHeight:"100vh", background:"#faf8f5", color:"#2c2218" },
+        header: { background:"#fff", borderBottom:"1px solid #e8ddd0", padding:"0 24px", display:"flex", alignItems:"center", justifyContent:"space-between", height:60, position:"sticky", top:0, zIndex:100 },
+        logo: { fontSize:20, letterSpacing:3, textTransform:"uppercase", color:"#2c2218", fontWeight:400 },
+        navBtn: (a) => ({ background:a?"#f5ede0":"transparent", border:"none", borderRadius:6, padding:"6px 14px", cursor:"pointer", fontSize:12, letterSpacing:1, textTransform:"uppercase", color:a?"#8b6914":"#666", fontFamily:"inherit" }),
+        card: { background:"#fff", borderRadius:12, border:"1px solid #e8ddd0", padding:24, marginBottom:16 },
+        sectionTitle: { fontSize:11, letterSpacing:2, textTransform:"uppercase", color:"#c9a96e", marginBottom:12, display:"flex", alignItems:"center", gap:6 },
+        input: { width:"100%", border:"1px solid #ddd4c8", borderRadius:6, padding:"8px 12px", fontFamily:"inherit", fontSize:14, background:"#fdfcfa", boxSizing:"border-box", outline:"none" },
+        textarea: { width:"100%", border:"1px solid #ddd4c8", borderRadius:6, padding:"8px 12px", fontFamily:"inherit", fontSize:14, background:"#fdfcfa", boxSizing:"border-box", outline:"none", minHeight:80, resize:"vertical" },
+        select: { width:"100%", border:"1px solid #ddd4c8", borderRadius:6, padding:"8px 12px", fontFamily:"inherit", fontSize:14, background:"#fdfcfa", boxSizing:"border-box", outline:"none", cursor:"pointer" },
+        label: { fontSize:11, letterSpacing:1, textTransform:"uppercase", color:"#888", marginBottom:4, display:"block" },
+        btnPrimary: { background:"#c9a96e", color:"#fff", border:"none", borderRadius:8, padding:"10px 22px", fontFamily:"inherit", fontSize:12, letterSpacing:1, textTransform:"uppercase", cursor:"pointer" },
+        btnSecondary: { background:"transparent", color:"#8b6914", border:"1px solid #c9a96e", borderRadius:8, padding:"10px 22px", fontFamily:"inherit", fontSize:12, letterSpacing:1, textTransform:"uppercase", cursor:"pointer" },
+        btnDanger: { background:"transparent", color:"#b05050", border:"1px solid #b05050", borderRadius:8, padding:"10px 22px", fontFamily:"inherit", fontSize:12, letterSpacing:1, textTransform:"uppercase", cursor:"pointer" },
+        grid2: { display:"grid", gridTemplateColumns:"1fr 1fr", gap:16 },
+        grid3: { display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:16 },
+        stat: { background:"#fff", border:"1px solid #e8ddd0", borderRadius:12, padding:"20px 24px", textAlign:"center" },
+        statNum: { fontSize:32, color:"#c9a96e", fontWeight:400 },
+        statLabel: { fontSize:11, letterSpacing:2, textTransform:"uppercase", color:"#888", marginTop:4 },
+        tab: (a) => ({ background:a?"#fff":"transparent", border:"none", borderBottom:a?"2px solid #c9a96e":"2px solid transparent", padding:"10px 18px", cursor:"pointer", fontFamily:"inherit", fontSize:12, letterSpacing:1, textTransform:"uppercase", color:a?"#8b6914":"#999" }),
+        notifItem: (u) => ({ padding:"10px 14px", borderRadius:8, marginBottom:8, background:u==="high"?"#fdf0f0":u==="med"?"#fdf8ec":"#f8f8f8", borderLeft:`3px solid ${u==="high"?"#b05050":u==="med"?"#c9a96e":"#ccc"}`, fontSize:13, cursor:"pointer" }),
+        clientRow: { display:"flex", alignItems:"center", justifyContent:"space-between", padding:"14px 20px", background:"#fff", borderRadius:10, border:"1px solid #e8ddd0", marginBottom:10, cursor:"pointer" },
+        photoThumb: { width:80, height:80, objectFit:"cover", borderRadius:8, border:"1px solid #e8ddd0", cursor:"pointer" },
+        photoBox: { display:"flex", flexWrap:"wrap", gap:10, marginTop:10 },
+        uploadBtn: { border:"2px dashed #d4c4b0", borderRadius:8, padding:"12px 20px", background:"transparent", cursor:"pointer", fontFamily:"inherit", fontSize:12, color:"#888", letterSpacing:1, textTransform:"uppercase" },
+        timelineDot: { width:10, height:10, borderRadius:"50%", background:"#c9a96e", marginTop:5, flexShrink:0 },
+      };
+
+      // NOTIFICATION PANEL
+      const NotifPanel = () => (
+        React.createElement('div', { style:{ position:"fixed", top:62, right:16, width:320, background:"#fff", border:"1px solid #e8ddd0", borderRadius:12, boxShadow:"0 8px 32px rgba(0,0,0,0.12)", zIndex:200, padding:16 } },
+          React.createElement('div', { style:S.sectionTitle }, "⏰ Upcoming Reminders"),
+          notifications.length===0
+            ? React.createElement('p', { style:{ color:"#aaa", fontSize:13, textAlign:"center" } }, "All clear ✨")
+            : notifications.map(n => React.createElement('div', { key:n.id, style:S.notifItem(n.urgency), onClick:()=>{ setSelectedId(n.clientId); setView("client"); setTab("details"); setShowNotifPanel(false); } },
+                (n.type==="deadline"?"📅 ":n.type==="manufacturer"?"🏭 ":n.type==="followup"?"💬 ":"🤝 ") + n.label
+              ))
+        )
+      );
+
+      // DASHBOARD
+      const Dashboard = () => {
+        const urgent = notifications.filter(n=>n.urgency==="high");
+        const byStatus = Object.fromEntries(Object.keys(STATUS_COLORS).map(s=>[s,clients.filter(c=>c.status===s).length]));
+        return React.createElement('div', { style:{ padding:24, maxWidth:900, margin:"0 auto" } },
+          React.createElement('div', { style:{ marginBottom:24 } },
+            React.createElement('div', { style:{ fontSize:26, letterSpacing:2, marginBottom:4 } }, "Good day, Emma ✨"),
+            React.createElement('div', { style:{ color:"#888", fontSize:13 } }, "Here's what needs your attention today.")
+          ),
+          urgent.length>0 && React.createElement('div', { style:{ ...S.card, borderLeft:"4px solid #b05050", marginBottom:20 } },
+            React.createElement('div', { style:S.sectionTitle }, "🔴 Urgent Today"),
+            urgent.map(n=>React.createElement('div', { key:n.id, style:S.notifItem("high"), onClick:()=>{ setSelectedId(n.clientId); setView("client"); } }, n.label))
+          ),
+          React.createElement('div', { style:{ ...S.grid3, marginBottom:20 } },
+            React.createElement('div', { style:S.stat }, React.createElement('div',{style:S.statNum},clients.length), React.createElement('div',{style:S.statLabel},"Total Clients")),
+            React.createElement('div', { style:S.stat }, React.createElement('div',{style:S.statNum},clients.filter(c=>c.status==="In Progress"||c.status==="With Manufacturer").length), React.createElement('div',{style:S.statLabel},"Active Projects")),
+            React.createElement('div', { style:S.stat }, React.createElement('div',{style:S.statNum},notifications.length), React.createElement('div',{style:S.statLabel},"Reminders"))
+          ),
+          React.createElement('div', { style:S.card },
+            React.createElement('div', { style:S.sectionTitle }, React.createElement(Diamond), " Projects by Status"),
+            Object.entries(byStatus).map(([status,count])=>React.createElement('div',{key:status,style:{display:"flex",alignItems:"center",gap:12,marginBottom:10}},
+              React.createElement('div',{style:{width:120,fontSize:12,color:"#555"}},status),
+              React.createElement('div',{style:{flex:1,background:"#f5ede0",borderRadius:6,height:16,overflow:"hidden"}},
+                React.createElement('div',{style:{width:`${clients.length?(count/clients.length)*100:0}%`,background:STATUS_COLORS[status],height:"100%",borderRadius:6}})
+              ),
+              React.createElement('div',{style:{width:24,textAlign:"right",fontSize:13,color:"#888"}},count)
+            ))
+          ),
+          React.createElement('div', { style:S.card },
+            React.createElement('div',{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}},
+              React.createElement('div',{style:S.sectionTitle},React.createElement(Diamond)," Recent Clients"),
+              React.createElement('button',{style:S.btnSecondary,onClick:()=>setView("list")},"View All")
+            ),
+            clients.length===0
+              ? React.createElement('p',{style:{color:"#aaa",fontSize:13,textAlign:"center"}},"No clients yet. Add your first one!")
+              : clients.slice(0,5).map(c=>React.createElement('div',{key:c.id,style:S.clientRow,onClick:()=>{setSelectedId(c.id);setView("client");}},
+                  React.createElement('div',null,
+                    React.createElement('div',{style:{fontWeight:500,marginBottom:2}},c.name||"Unnamed Client"),
+                    React.createElement('div',{style:{fontSize:12,color:"#888"}},c.projectType+" · "+((Array.isArray(c.pieceType)&&c.pieceType.length?c.pieceType.join(", "):c.pieceType)||"—"))
+                  ),
+                  React.createElement('div',{style:{display:"flex",alignItems:"center",gap:10}},
+                    c.deadline&&React.createElement('span',{style:{fontSize:11,color:daysUntil(c.deadline)<=7?"#b05050":"#888"}},"Due "+formatDate(c.deadline)),
+                    React.createElement(Pill,{label:c.status,color:STATUS_COLORS[c.status]})
+                  )
+                ))
+          )
+        );
+      };
+
+      // CLIENT LIST
+      const ClientList = () => React.createElement('div',{style:{padding:24,maxWidth:900,margin:"0 auto"}},
+        React.createElement('div',{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:20}},
+          React.createElement('div',{style:{fontSize:22,letterSpacing:2}},"All Clients"),
+          React.createElement('button',{style:S.btnPrimary,onClick:()=>{setDraft(defaultClient());setView("new");}},"+  New Client")
+        ),
+        React.createElement('div',{style:{display:"flex",gap:12,marginBottom:20,flexWrap:"wrap"}},
+          React.createElement('input',{placeholder:"Search by name or email…",value:search,onChange:e=>setSearch(e.target.value),style:{...S.input,maxWidth:260}}),
+          React.createElement('select',{value:filterStatus,onChange:e=>setFilterStatus(e.target.value),style:{...S.select,maxWidth:180}},
+            React.createElement('option',{value:"All"},"All Statuses"),
+            Object.keys(STATUS_COLORS).map(s=>React.createElement('option',{key:s},s))
+          )
+        ),
+        filtered.length===0&&React.createElement('p',{style:{color:"#aaa",textAlign:"center",marginTop:40}},"No clients found."),
+        filtered.map(c=>React.createElement('div',{key:c.id,style:S.clientRow,onClick:()=>{setSelectedId(c.id);setView("client");setTab("details");}},
+          React.createElement('div',{style:{flex:1}},
+            React.createElement('div',{style:{fontWeight:500,marginBottom:3}},c.name||"Unnamed Client"),
+            React.createElement('div',{style:{fontSize:12,color:"#888"}},(c.email||"")+" · "+c.projectType)
+          ),
+          React.createElement('div',{style:{display:"flex",alignItems:"center",gap:10,flexWrap:"wrap",justifyContent:"flex-end"}},
+            c.consultDate&&React.createElement('span',{style:{fontSize:11,color:"#888"}},"Consult "+formatDate(c.consultDate)),
+            c.deadline&&React.createElement('span',{style:{fontSize:11,color:daysUntil(c.deadline)<=7?"#b05050":"#888"}},"Due "+formatDate(c.deadline)),
+            React.createElement(Pill,{label:c.status,color:STATUS_COLORS[c.status]})
+          )
+        ))
+      );
+
+      // CLIENT FORM
+      const ClientForm = ({ data, onSave, onCancel }) => {
+        const [fd, setFd] = useState(data);
+        const set = (k,v) => setFd(p=>({...p,[k]:v}));
+        const pRef = useRef(); const iRef = useRef();
+
+        function handlePhoto(e, type) {
+          Array.from(e.target.files).forEach(file => {
+            const reader = new FileReader();
+            reader.onload = ev => setFd(p=>({...p,[type]:[...(p[type]||[]),{id:gemId(),name:file.name,url:ev.target.result}]}));
+            reader.readAsDataURL(file);
+          });
+        }
+        function removePhoto(type,id){ setFd(p=>({...p,[type]:p[type].filter(ph=>ph.id!==id)})); }
+
+        const F = (label, children) => React.createElement('div',null, React.createElement('label',{style:S.label},label), children);
+
+        return React.createElement('div',{style:{padding:24,maxWidth:860,margin:"0 auto"}},
+          React.createElement('div',{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:24}},
+            React.createElement('div',{style:{fontSize:22,letterSpacing:2}},clients.find(c=>c.id===fd.id)?"Edit Client":"New Client"),
+            React.createElement('div',{style:{display:"flex",gap:10}},
+              React.createElement('button',{style:S.btnSecondary,onClick:onCancel},"Cancel"),
+              React.createElement('button',{style:S.btnPrimary,onClick:()=>onSave(fd)},"Save Client")
+            )
+          ),
+          // Contact
+          React.createElement('div',{style:S.card},
+            React.createElement('div',{style:S.sectionTitle},React.createElement(Diamond)," Contact Information"),
+            React.createElement('div',{style:S.grid3},
+              F("Full Name",React.createElement('input',{style:S.input,value:fd.name,onChange:e=>set("name",e.target.value),placeholder:"Client name"})),
+              F("Email",React.createElement('input',{style:S.input,value:fd.email,onChange:e=>set("email",e.target.value),placeholder:"email@example.com"})),
+              F("Phone",React.createElement('input',{style:S.input,value:fd.phone,onChange:e=>set("phone",e.target.value),placeholder:"(416) 000-0000"}))
+            )
+          ),
+          // Project
+          React.createElement('div',{style:S.card},
+            React.createElement('div',{style:S.sectionTitle},React.createElement(Diamond)," Project Details"),
+            React.createElement('div',{style:S.grid2},
+              F("Project Type",React.createElement('select',{style:S.select,value:fd.projectType,onChange:e=>set("projectType",e.target.value)},PROJECT_TYPES.map(t=>React.createElement('option',{key:t},t)))),
+              F("Piece Type",React.createElement('div',{style:{display:"flex",flexWrap:"wrap",gap:6,marginTop:4}},
+        PIECE_TYPES.map(p=>React.createElement('button',{
+          key:p,type:"button",
+          onClick:()=>set("pieceType",(Array.isArray(fd.pieceType)?fd.pieceType:[]).includes(p)
+            ?(Array.isArray(fd.pieceType)?fd.pieceType:[]).filter(x=>x!==p)
+            :[...(Array.isArray(fd.pieceType)?fd.pieceType:[]),p]),
+          style:{padding:"5px 12px",borderRadius:99,border:"1.5px solid",fontSize:12,cursor:"pointer",fontFamily:"inherit",transition:"all 0.15s",
+            background:(Array.isArray(fd.pieceType)?fd.pieceType:[]).includes(p)?"#c9a96e":"transparent",
+            color:(Array.isArray(fd.pieceType)?fd.pieceType:[]).includes(p)?"#fff":"#8b6914",
+            borderColor:(Array.isArray(fd.pieceType)?fd.pieceType:[]).includes(p)?"#c9a96e":"#d4c4a0"}
+        },p))
+      )),
+              F("Metal Preference",React.createElement('select',{style:S.select,value:fd.metal,onChange:e=>set("metal",e.target.value)},[React.createElement('option',{key:"",value:""},"Select…"),...METALS.map(t=>React.createElement('option',{key:t},t))])),
+              F("Budget",React.createElement('input',{style:S.input,value:fd.budget,onChange:e=>set("budget",e.target.value),placeholder:"e.g. $3,000–$5,000"})),
+              F("Status",React.createElement('select',{style:S.select,value:fd.status,onChange:e=>set("status",e.target.value)},Object.keys(STATUS_COLORS).map(s=>React.createElement('option',{key:s},s))))
+            ),
+            React.createElement('div',{style:{marginTop:16}},
+              React.createElement('label',{style:S.label},"What the Client Wants"),
+              React.createElement('textarea',{style:S.textarea,value:fd.description,onChange:e=>set("description",e.target.value),placeholder:"Describe the vision, design direction, stone preferences, etc."})
+            ),
+            React.createElement('div',{style:{marginTop:16,display:"flex",alignItems:"center",gap:10}},
+              React.createElement('input',{type:"checkbox",id:"heir",checked:fd.hasHeirloom,onChange:e=>set("hasHeirloom",e.target.checked),style:{width:16,height:16,cursor:"pointer"}}),
+              React.createElement('label',{htmlFor:"heir",style:{fontSize:13,cursor:"pointer"}},"Client is bringing heirloom / existing jewelry to repurpose")
+            ),
+            fd.hasHeirloom&&React.createElement('div',{style:{marginTop:12}},
+              React.createElement('label',{style:S.label},"Heirloom Details"),
+              React.createElement('textarea',{style:S.textarea,value:fd.heirloomDetails,onChange:e=>set("heirloomDetails",e.target.value),placeholder:"Describe what pieces they're bringing, stones, metals, sentimental context…"})
+            )
+          ),
+          // Timeline
+          React.createElement('div',{style:S.card},
+            React.createElement('div',{style:S.sectionTitle},React.createElement(Diamond)," Timeline & Scheduling"),
+            React.createElement('div',{style:S.grid2},
+              F("Consultation Date",React.createElement('input',{type:"datetime-local",style:S.input,value:fd.consultDate,onChange:e=>set("consultDate",e.target.value)})),
+              F("Project Deadline",React.createElement('input',{type:"date",style:S.input,value:fd.deadline,onChange:e=>set("deadline",e.target.value)})),
+              F("Manufacturer Follow-Up Date",React.createElement('input',{type:"date",style:S.input,value:fd.manufacturerFollowUpDate,onChange:e=>set("manufacturerFollowUpDate",e.target.value)})),
+              F("Next Client Follow-Up",React.createElement('input',{type:"date",style:S.input,value:fd.nextFollowUp,onChange:e=>set("nextFollowUp",e.target.value)}))
+            ),
+            React.createElement('div',{style:{marginTop:16}},
+              React.createElement('label',{style:S.label},"Consultation Notes"),
+              React.createElement('textarea',{style:S.textarea,value:fd.consultNotes,onChange:e=>set("consultNotes",e.target.value),placeholder:"What was discussed in the consult?"})
+            ),
+            React.createElement('div',{style:{marginTop:16}},
+              React.createElement('label',{style:S.label},"Manufacturer Notes"),
+              React.createElement('textarea',{style:S.textarea,value:fd.manufacturerNotes,onChange:e=>set("manufacturerNotes",e.target.value),placeholder:"Notes for/from the manufacturer, order numbers, etc."})
+            )
+          ),
+          // Notes
+          React.createElement('div',{style:S.card},
+            React.createElement('div',{style:S.sectionTitle},React.createElement(Diamond)," General Notes"),
+            React.createElement('textarea',{style:S.textarea,value:fd.notes,onChange:e=>set("notes",e.target.value),placeholder:"Any other notes about this client or project…"})
+          ),
+          // Photos
+          React.createElement('div',{style:S.card},
+            React.createElement('div',{style:S.sectionTitle},React.createElement(Diamond)," Client Photos"),
+            React.createElement('p',{style:{fontSize:12,color:"#888",marginBottom:10}},"Photos of heirloom pieces, reference sketches, or anything the client provided."),
+            React.createElement('button',{style:S.uploadBtn,onClick:()=>pRef.current.click()},"+ Upload Photos"),
+            React.createElement('input',{ref:pRef,type:"file",accept:"image/*",multiple:true,style:{display:"none"},onChange:e=>handlePhoto(e,"photos")}),
+            React.createElement('div',{style:S.photoBox},
+              (fd.photos||[]).length===0
+                ? React.createElement('p',{style:{color:"#bbb",fontSize:12,fontStyle:"italic",marginTop:8}},"No photos uploaded yet.")
+                : (fd.photos||[]).map(ph=>React.createElement('div',{key:ph.id,style:{position:"relative"}},
+                    React.createElement('img',{src:ph.url,alt:ph.name,style:S.photoThumb}),
+                    React.createElement('button',{onClick:()=>removePhoto("photos",ph.id),style:{position:"absolute",top:-4,right:-4,background:"#b05050",color:"#fff",border:"none",borderRadius:"50%",width:18,height:18,cursor:"pointer",fontSize:10}},"×")
+                  ))
+            )
+          ),
+          // Inspo
+          React.createElement('div',{style:S.card},
+            React.createElement('div',{style:S.sectionTitle},React.createElement(Diamond)," Inspiration Photos"),
+            React.createElement('p',{style:{fontSize:12,color:"#888",marginBottom:10}},"Mood board images, Pinterest saves, examples the client loves."),
+            React.createElement('button',{style:S.uploadBtn,onClick:()=>iRef.current.click()},"+ Upload Inspo"),
+            React.createElement('input',{ref:iRef,type:"file",accept:"image/*",multiple:true,style:{display:"none"},onChange:e=>handlePhoto(e,"inspoPhotos")}),
+            React.createElement('div',{style:S.photoBox},
+              (fd.inspoPhotos||[]).length===0
+                ? React.createElement('p',{style:{color:"#bbb",fontSize:12,fontStyle:"italic",marginTop:8}},"No inspiration photos uploaded yet.")
+                : (fd.inspoPhotos||[]).map(ph=>React.createElement('div',{key:ph.id,style:{position:"relative"}},
+                    React.createElement('img',{src:ph.url,alt:ph.name,style:S.photoThumb}),
+                    React.createElement('button',{onClick:()=>removePhoto("inspoPhotos",ph.id),style:{position:"absolute",top:-4,right:-4,background:"#b05050",color:"#fff",border:"none",borderRadius:"50%",width:18,height:18,cursor:"pointer",fontSize:10}},"×")
+                  ))
+            )
+          ),
+          React.createElement('div',{style:{display:"flex",gap:10,justifyContent:"flex-end",paddingBottom:40}},
+            React.createElement('button',{style:S.btnSecondary,onClick:onCancel},"Cancel"),
+            React.createElement('button',{style:S.btnPrimary,onClick:()=>onSave(fd)},"Save Client")
+          )
+        );
+      };
+
+      // CLIENT DETAIL
+      const ClientDetail = ({ client }) => {
+        const [newNote, setNewNote] = useState("");
+        const urgentNotifs = notifications.filter(n=>n.clientId===client.id);
+        function addNote(){ if(!newNote.trim())return; addTimelineEntry(client.id,{type:"note",text:newNote}); setNewNote(""); }
+        return React.createElement('div',{style:{padding:24,maxWidth:900,margin:"0 auto"}},
+          React.createElement('button',{style:{background:"none",border:"none",cursor:"pointer",color:"#888",fontSize:12,letterSpacing:1,textTransform:"uppercase",marginBottom:8},onClick:()=>setView("list")},"← Back to Clients"),
+          React.createElement('div',{style:{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:20}},
+            React.createElement('div',null,
+              React.createElement('div',{style:{fontSize:28,letterSpacing:1,marginBottom:4}},client.name),
+              React.createElement('div',{style:{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}},
+                React.createElement(Pill,{label:client.status,color:STATUS_COLORS[client.status]}),
+                client.projectType&&React.createElement(Pill,{label:client.projectType,color:"#888"}),
+                (Array.isArray(client.pieceType)?client.pieceType:[client.pieceType]).filter(Boolean).map(p=>React.createElement(Pill,{key:p,label:p,color:"#aaa"}))
+              )
+            ),
+            React.createElement('div',{style:{display:"flex",gap:10}},
+              React.createElement('button',{style:S.btnSecondary,onClick:()=>{setDraft({...client});setView("new");}},"Edit"),
+              React.createElement('button',{style:S.btnDanger,onClick:()=>{if(window.confirm("Delete this client?"))deleteClient(client.id);}},"Delete")
+            )
+          ),
+          urgentNotifs.length>0&&React.createElement('div',{style:{marginBottom:16}},urgentNotifs.map(n=>React.createElement('div',{key:n.id,style:S.notifItem(n.urgency)},n.label))),
+          React.createElement('div',{style:{borderBottom:"1px solid #e8ddd0",marginBottom:20,display:"flex"}},
+            ["details","photos","timeline"].map(t=>React.createElement('button',{key:t,style:S.tab(tab===t),onClick:()=>setTab(t)},t.charAt(0).toUpperCase()+t.slice(1)))
+          ),
+          tab==="details"&&React.createElement('div',null,
+            React.createElement('div',{style:S.grid2},
+              React.createElement('div',{style:S.card},
+                React.createElement('div',{style:S.sectionTitle},React.createElement(Diamond)," Contact"),
+                React.createElement('div',{style:{fontSize:13,lineHeight:2}},
+                  client.email&&React.createElement('div',null,"📧 "+client.email),
+                  client.phone&&React.createElement('div',null,"📞 "+client.phone)
+                )
+              ),
+              React.createElement('div',{style:S.card},
+                React.createElement('div',{style:S.sectionTitle},React.createElement(Diamond)," Project"),
+                React.createElement('div',{style:{fontSize:13,lineHeight:2}},
+                  client.pieceType&&React.createElement('div',null,React.createElement('span',{style:{color:"#888"}},"Piece: "),(Array.isArray(client.pieceType)?client.pieceType.join(", "):client.pieceType)),
+                  client.metal&&React.createElement('div',null,React.createElement('span',{style:{color:"#888"}},"Metal: "),client.metal),
+                  client.budget&&React.createElement('div',null,React.createElement('span',{style:{color:"#888"}},"Budget: "),client.budget)
+                )
+              )
+            ),
+            client.description&&React.createElement('div',{style:S.card},React.createElement('div',{style:S.sectionTitle},React.createElement(Diamond)," What They Want"),React.createElement('p',{style:{fontSize:14,lineHeight:1.7,color:"#333"}},client.description)),
+            client.hasHeirloom&&client.heirloomDetails&&React.createElement('div',{style:S.card},React.createElement('div',{style:S.sectionTitle},React.createElement(Diamond)," Heirloom / Pieces to Repurpose"),React.createElement('p',{style:{fontSize:14,lineHeight:1.7}},client.heirloomDetails)),
+            React.createElement('div',{style:S.card},
+              React.createElement('div',{style:S.sectionTitle},React.createElement(Diamond)," Schedule"),
+              React.createElement('div',{style:S.grid2},
+                React.createElement('div',null,React.createElement('div',{style:S.label},"Consultation"),React.createElement('div',{style:{fontSize:14}},client.consultDate?new Date(client.consultDate).toLocaleString("en-CA",{month:"short",day:"numeric",year:"numeric",hour:"2-digit",minute:"2-digit"}):"—")),
+                React.createElement('div',null,React.createElement('div',{style:S.label},"Project Deadline"),React.createElement('div',{style:{fontSize:14,color:client.deadline&&daysUntil(client.deadline)<=7?"#b05050":"inherit"}},formatDate(client.deadline),(client.deadline&&daysUntil(client.deadline)>=0)&&React.createElement('span',{style:{fontSize:11,color:"#888",marginLeft:8}},"("+daysUntil(client.deadline)+" days)"))),
+                React.createElement('div',null,React.createElement('div',{style:S.label},"Manufacturer Follow-Up"),React.createElement('div',{style:{fontSize:14}},formatDate(client.manufacturerFollowUpDate))),
+                React.createElement('div',null,React.createElement('div',{style:S.label},"Next Client Follow-Up"),React.createElement('div',{style:{fontSize:14}},formatDate(client.nextFollowUp)))
+              ),
+              client.consultNotes&&React.createElement('div',{style:{marginTop:16}},React.createElement('div',{style:S.label},"Consultation Notes"),React.createElement('p',{style:{fontSize:14,lineHeight:1.7}},client.consultNotes)),
+              client.manufacturerNotes&&React.createElement('div',{style:{marginTop:12}},React.createElement('div',{style:S.label},"Manufacturer Notes"),React.createElement('p',{style:{fontSize:14,lineHeight:1.7}},client.manufacturerNotes))
+            ),
+            client.notes&&React.createElement('div',{style:S.card},React.createElement('div',{style:S.sectionTitle},React.createElement(Diamond)," General Notes"),React.createElement('p',{style:{fontSize:14,lineHeight:1.7}},client.notes))
+          ),
+          tab==="photos"&&React.createElement('div',null,
+            React.createElement('div',{style:S.card},
+              React.createElement('div',{style:S.sectionTitle},React.createElement(Diamond)," Client Photos"),
+              (client.photos||[]).length===0?React.createElement('p',{style:{color:"#aaa",fontSize:13}},"No photos uploaded."):
+              React.createElement('div',{style:S.photoBox},(client.photos||[]).map(ph=>React.createElement('img',{key:ph.id,src:ph.url,alt:ph.name,style:{...S.photoThumb,transform:"scale(1)",transition:"transform 0.15s"},onClick:()=>setLightbox(ph.url)})))
+            ),
+            React.createElement('div',{style:S.card},
+              React.createElement('div',{style:S.sectionTitle},React.createElement(Diamond)," Inspiration Photos"),
+              (client.inspoPhotos||[]).length===0?React.createElement('p',{style:{color:"#aaa",fontSize:13}},"No inspo photos uploaded."):
+              React.createElement('div',{style:S.photoBox},(client.inspoPhotos||[]).map(ph=>React.createElement('img',{key:ph.id,src:ph.url,alt:ph.name,style:{...S.photoThumb,transform:"scale(1)",transition:"transform 0.15s"},onClick:()=>setLightbox(ph.url)})))
+            )
+          ),
+          tab==="timeline"&&React.createElement('div',{style:S.card},
+            React.createElement('div',{style:S.sectionTitle},React.createElement(Diamond)," Activity Log"),
+            React.createElement('div',{style:{marginBottom:16,display:"flex",gap:10}},
+              React.createElement('textarea',{style:{...S.textarea,minHeight:60,flex:1},value:newNote,onChange:e=>setNewNote(e.target.value),placeholder:"Add a note, update, or log an interaction…"}),
+              React.createElement('button',{style:{...S.btnPrimary,alignSelf:"flex-end"},onClick:addNote},"Log")
+            ),
+            (client.timeline||[]).length===0&&React.createElement('p',{style:{color:"#aaa",fontSize:13}},"No activity logged yet."),
+            [...(client.timeline||[])].reverse().map(e=>React.createElement('div',{key:e.id,style:{display:"flex",gap:12,marginBottom:16,alignItems:"flex-start"}},
+              React.createElement('div',{style:S.timelineDot}),
+              React.createElement('div',null,
+                React.createElement('div',{style:{fontSize:12,color:"#aaa",marginBottom:2}},new Date(e.date).toLocaleString("en-CA",{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"})),
+                React.createElement('div',{style:{fontSize:14,lineHeight:1.6}},e.text)
+              )
+            ))
+          )
+        );
+      };
+
+
+      const VoiceRecorder = () => {
+        const [recording, setRecording] = React.useState(false);
+        const [transcript, setTranscript] = React.useState("");
+        const [step, setStep] = React.useState("record");
+        const [err, setErr] = React.useState("");
+        const [fd, setFd] = React.useState({...defaultClient()});
+        const recogRef = React.useRef(null);
+        const setF = (k,v) => setFd(p=>({...p,[k]:v}));
+
+        function smartExtract(text) {
+          const t=text.toLowerCase(), out={...defaultClient()};
+          const nm=text.match(/name[\s:]+([A-Z][a-z]+(?: [A-Z][a-z]+)+)/);
+          if(nm)out.name=nm[1].trim();
+          const nm2=!out.name&&text.match(/(?:for|client is|she is|he is) ([A-Z][a-z]+(?: [A-Z][a-z]+)+)/);
+          if(nm2)out.name=nm2[1].trim();
+          const ph=text.match(/(\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4})/);
+          if(ph)out.phone=ph[1];
+          const em=text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
+          if(em)out.email=em[0];
+          const bg=text.match(/\$[\d,]+(?:\s*(?:to|-)\s*\$[\d,]+)?/i);
+          if(bg)out.budget=bg[0];
+          if(t.includes("repurpose")||t.includes("heirloom")||t.includes("grandmother")||t.includes("inherit")||t.includes("reset")||t.includes("melt")){out.projectType="Repurpose / Heirloom Reset";out.hasHeirloom=true;}
+          else if(t.includes("engagement"))out.projectType="Engagement Ring";
+          else if(t.includes("repair")||t.includes("resize")||t.includes("fix"))out.projectType="Repair / Restoration";
+          else if(t.includes("puffy")||t.includes("bubble"))out.projectType="Puffy Letter / Signature Piece";
+          else out.projectType="Custom Design (New)";
+          if(t.includes("grandmother")||t.includes("heirloom")||t.includes("bringing")||t.includes("inherited"))out.hasHeirloom=true;
+          const pieces=[];
+          if(t.includes("pendant"))pieces.push("Pendant");
+          if(t.includes("necklace")||t.includes("chain"))pieces.push("Necklace");
+          if(t.includes("bracelet")||t.includes("bangle"))pieces.push("Bracelet");
+          if(t.includes("earring"))pieces.push("Earrings");
+          if(t.includes("brooch"))pieces.push("Brooch");
+          if(t.includes("ring")&&!t.includes("earring"))pieces.push("Ring");
+          if(t.includes("anklet"))pieces.push("Anklet");
+          out.pieceType=pieces.length>0?pieces:[];
+          if(t.includes("platinum"))out.metal="Platinum";
+          else if(t.includes("white gold"))out.metal=t.includes("18k")?"18K White Gold":"14K White Gold";
+          else if(t.includes("rose gold"))out.metal=t.includes("18k")?"18K Rose Gold":"14K Rose Gold";
+          else if(t.includes("yellow gold")||t.includes("gold"))out.metal=t.includes("18k")?"18K Yellow Gold":"14K Yellow Gold";
+          else if(t.includes("silver"))out.metal="Silver";
+          const months=["january","february","march","april","may","june","july","august","september","october","november","december"];
+          const yr=new Date().getFullYear();
+          months.forEach((m,i)=>{
+            if(t.includes(m)){
+              const dm=text.match(new RegExp(m+"\\s+(\\d{1,2})","i"));
+              out.deadline=yr+"-"+String(i+1).padStart(2,"0")+"-"+(dm?dm[1].padStart(2,"0"):"01");
+            }
+          });
+          if(!out.deadline){const wm=t.match(/(\d+)\s*weeks?/);if(wm){const d=new Date();d.setDate(d.getDate()+parseInt(wm[1])*7);out.deadline=d.toISOString().split("T")[0];}}
+          out.consultNotes=text.trim();
+          return out;
+        }
+
+        function startRec() {
+          setTranscript("");setErr("");setFd({...defaultClient()});setStep("record");
+          const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+          if(!SR){setErr("Voice recording requires Chrome. Please open this app in Chrome.");return;}
+
+          let finalText="";
+          let isRunning=true;
+
+          function makeRecog(){
+            const r=new SR();
+            r.continuous=true;
+            r.interimResults=true;
+            r.lang="en-US";
+            r.maxAlternatives=1;
+
+            r.onstart=()=>{setErr("");};
+
+            r.onresult=e=>{
+              let interim="";
+              for(let i=e.resultIndex;i<e.results.length;i++){
+                if(e.results[i].isFinal){
+                  finalText+=e.results[i][0].transcript+" ";
+                } else {
+                  interim+=e.results[i][0].transcript;
+                }
+              }
+              setTranscript(finalText+interim);
+            };
+
+            r.onerror=e=>{
+              if(e.error==="no-speech"){
+                // no speech is fine, just restart
+                return;
+              }
+              if(e.error==="aborted"){
+                return;
+              }
+              if(e.error==="not-allowed"){
+                setErr("Microphone access denied. In Chrome, click the camera/mic icon in the address bar and set Microphone to Allow, then refresh.");
+                isRunning=false;
+                setRecording(false);
+                return;
+              }
+              // for any other error, just restart quietly
+              console.log("Speech error:", e.error);
+            };
+
+            r.onend=()=>{
+              // Always restart as long as we are still recording
+              if(isRunning){
+                try{ r.start(); }catch(e){ 
+                  // if this instance is done, make a fresh one
+                  if(isRunning){
+                    setTimeout(()=>{
+                      if(isRunning){
+                        const r2=makeRecog();
+                        recogRef.current=r2;
+                        try{r2.start();}catch(e2){console.log(e2);}
+                      }
+                    },100);
+                  }
+                }
+              }
+            };
+
+            return r;
+          }
+
+          const recog=makeRecog();
+          recogRef.current={stop:()=>{isRunning=false;try{recog.stop();}catch(e){}}};
+
+          try{
+            recog.start();
+            setRecording(true);
+          } catch(e){
+            setErr("Could not start microphone. Make sure you are using Chrome and have allowed microphone access for this site.");
+          }
+        }
+
+        async function stopRec() {
+          setRecording(false);
+          if(recogRef.current){
+            try{recogRef.current.stop();}catch(e){}
+          }
+          setTimeout(async ()=>{
+            setTranscript(prev=>{
+              if(!prev.trim()){
+                setErr("Nothing was captured. Please try again and speak clearly.");
+              }
+              return prev;
+            });
+            // Get current transcript value via ref
+            setTranscript(currentTranscript=>{
+              if(!currentTranscript.trim()) return currentTranscript;
+              // Run AI extraction
+              processWithAI(currentTranscript);
+              return currentTranscript;
+            });
+          },500);
+        }
+
+        async function processWithAI(rawTranscript) {
+          setStep("processing");
+          setErr("");
+          try {
+            const response = await fetch("https://api.anthropic.com/v1/messages", {
+              method: "POST",
+              headers: {"Content-Type":"application/json"},
+              body: JSON.stringify({
+                model: "claude-sonnet-4-20250514",
+                max_tokens: 1000,
+                messages: [{
+                  role: "user",
+                  content: `You are a jewellery studio assistant for Emmerson Jewels. A staff member just recorded a client consultation. Extract ONLY the useful client information and return a JSON object.
+
+Transcript: """${rawTranscript}"""
+
+Return ONLY this JSON (no markdown, no explanation):
+{
+  "name": "",
+  "phone": "",
+  "email": "",
+  "projectType": "",
+  "pieceType": [],
+  "metal": "",
+  "budget": "",
+  "deadline": "",
+  "description": "",
+  "hasHeirloom": false,
+  "heirloomDetails": "",
+  "consultNotes": "• bullet1\n• bullet2\n• bullet3",
+  "status": "New Inquiry"
+}
+
+Rules:
+- pieceType must be an array, pick from: Ring, Necklace, Bracelet, Earrings, Pendant, Brooch, Anklet, Other
+- projectType pick from: Repurpose / Heirloom Reset, Custom Design (New), Repair / Restoration, Puffy Letter / Signature Piece, Engagement Ring, Other
+- metal pick from: 14K Yellow Gold, 14K White Gold, 14K Rose Gold, 18K Yellow Gold, 18K White Gold, Platinum, Silver, Mixed Metals
+- deadline: YYYY-MM-DD or empty string
+- consultNotes: extract ONLY meaningful info as clean bullet points (• ). Strip all filler words, repeated phrases, and off-topic conversation. Include: piece details, style preferences, sentimental notes, timeline mentions, budget, anything important Emma should know.
+- Leave fields as empty string or [] if not mentioned`
+                }]
+              })
+            });
+            const data = await response.json();
+            if(data.content && data.content[0]){
+              const text = data.content[0].text.trim();
+              const clean = text.replace(/```json|```/g,"").trim();
+              const parsed = JSON.parse(clean);
+              setFd(prev=>({...defaultClient(),...parsed}));
+              setStep("fill");
+            } else {
+              // fallback to keyword extraction
+              setFd(smartExtract(rawTranscript));
+              setStep("fill");
+            }
+          } catch(e) {
+            console.log("AI extract failed, using keyword fallback:", e);
+            setFd(smartExtract(rawTranscript));
+            setStep("fill");
+          }
+        }
+
+        function handleSave() {
+          if(!fd.name.trim()){setErr("Please enter a client name.");return;}
+          saveClient(fd);setSelectedId(fd.id);setView("client");setShowVoice(false);
+        }
+
+        const OV={position:"fixed",inset:0,background:"rgba(44,34,24,0.6)",zIndex:300,display:"flex",alignItems:"center",justifyContent:"center"};
+        const BX={background:"#fff",borderRadius:16,padding:32,width:620,maxHeight:"90vh",overflowY:"auto",border:"1px solid #e8ddd0",boxShadow:"0 20px 60px rgba(0,0,0,0.2)"};
+        const INP={width:"100%",border:"1px solid #ddd4c8",borderRadius:6,padding:"8px 12px",fontFamily:"inherit",fontSize:13,background:"#fdfcfa",outline:"none",boxSizing:"border-box"};
+        const LBL={fontSize:10,letterSpacing:1,textTransform:"uppercase",color:"#888",display:"block",marginBottom:4,marginTop:12};
+
+        return React.createElement("div",{style:OV,onClick:e=>{if(e.target===e.currentTarget)setShowVoice(false);}},
+          React.createElement("div",{style:BX},
+            React.createElement("div",{style:{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:20}},
+              React.createElement("div",null,
+                React.createElement("div",{style:{fontSize:18,letterSpacing:2,textTransform:"uppercase",color:"#2c2218"}},"Voice Consultation"),
+                React.createElement("div",{style:{fontSize:12,color:"#888",marginTop:3}},step==="record"?"Speak naturally - it listens and fills in the details":"Review the extracted details then save")
+              ),
+              React.createElement("button",{onClick:()=>setShowVoice(false),style:{background:"none",border:"none",fontSize:20,cursor:"pointer",color:"#aaa"}},"x")
+            ),
+            step==="processing"&&React.createElement("div",{style:{textAlign:"center",padding:"48px 20px"}},
+              React.createElement("div",{style:{fontSize:32,marginBottom:16,animation:"spin 1.2s linear infinite",display:"inline-block"}},"✦"),
+              React.createElement("div",{style:{fontSize:14,color:"#8b6914",letterSpacing:1,textTransform:"uppercase",marginBottom:8}},"Extracting client details..."),
+              React.createElement("div",{style:{fontSize:12,color:"#aaa"}},"Removing fluff, keeping what matters")
+            ),
+            step==="record"&&React.createElement("div",null,
+              React.createElement("div",{style:{textAlign:"center",margin:"24px 0"}},
+                React.createElement("button",{
+                  onClick:recording?stopRec:startRec,
+                  style:{width:90,height:90,borderRadius:"50%",background:recording?"#b05050":"#c9a96e",border:recording?"4px solid #8b3030":"4px solid #8b6914",cursor:"pointer",fontSize:32,transition:"all 0.2s",boxShadow:recording?"0 0 0 10px rgba(176,80,80,0.15)":"0 4px 20px rgba(201,169,110,0.4)",animation:recording?"pulse-red 1.5s infinite":"none"}
+                },recording?"stop":"mic"),
+                React.createElement("div",{style:{marginTop:12,fontSize:12,color:recording?"#b05050":"#888",letterSpacing:1,textTransform:"uppercase"}},
+                  recording?"Listening... tap to stop":"Tap to start recording")
+              ),
+              !recording&&!transcript&&React.createElement("div",{style:{background:"#faf8f5",border:"1px solid #e8ddd0",borderRadius:10,padding:16,fontSize:12,color:"#666",lineHeight:2}},
+                React.createElement("div",{style:{fontSize:10,letterSpacing:1.5,textTransform:"uppercase",color:"#c9a96e",marginBottom:8}},"Tip - speak naturally, for example:"),
+                React.createElement("div",null,"Her name is Sarah Chen, she wants to repurpose her grandmother's diamond ring into a pendant..."),
+                React.createElement("div",null,"Budget around $2,000, deadline is September, 18k white gold..."),
+                React.createElement("div",null,"Phone is 416-555-0192, wants a minimal modern style")
+              ),
+              transcript&&React.createElement("div",{style:{background:"#faf8f5",border:"1px solid #e8ddd0",borderRadius:8,padding:14,fontSize:13,lineHeight:1.7,color:"#444",maxHeight:160,overflowY:"auto"}},
+                React.createElement("div",{style:{fontSize:10,letterSpacing:1,textTransform:"uppercase",color:"#c9a96e",marginBottom:6}},recording?"Recording...":"Transcript - tap stop when done"),
+                transcript
+              ),
+              err&&React.createElement("div",{style:{background:"#fdf0f0",border:"1px solid #e8b0b0",borderRadius:8,padding:12,marginTop:12,fontSize:13,color:"#b05050"}},err)
+            ),
+            step==="fill"&&React.createElement("div",null,
+              React.createElement("div",{style:{background:"#f5f0e8",border:"1px solid #d4c4a0",borderRadius:8,padding:"10px 14px",marginBottom:16,fontSize:12,color:"#8b6914"}},"Details extracted - adjust anything below and save"),
+              React.createElement("details",{style:{marginBottom:14}},
+                React.createElement("summary",{style:{fontSize:11,color:"#aaa",cursor:"pointer",letterSpacing:1,textTransform:"uppercase"}},"View full transcript"),
+                React.createElement("div",{style:{background:"#faf8f5",border:"1px solid #e8ddd0",borderRadius:6,padding:10,marginTop:8,fontSize:12,lineHeight:1.7,color:"#555",maxHeight:100,overflowY:"auto"}},transcript)
+              ),
+              React.createElement("div",{style:S.grid2},
+                React.createElement("div",null,React.createElement("label",{style:LBL},"Client Name *"),React.createElement("input",{style:INP,value:fd.name,onChange:e=>setF("name",e.target.value),placeholder:"Full name"})),
+                React.createElement("div",null,React.createElement("label",{style:LBL},"Phone"),React.createElement("input",{style:INP,value:fd.phone,onChange:e=>setF("phone",e.target.value),placeholder:"416-555-0192"}))
+              ),
+              React.createElement("label",{style:LBL},"Email"),
+              React.createElement("input",{style:INP,value:fd.email,onChange:e=>setF("email",e.target.value),placeholder:"client@email.com"}),
+              React.createElement("div",{style:{...S.grid2,marginTop:0}},
+                React.createElement("div",null,React.createElement("label",{style:LBL},"Project Type"),React.createElement("select",{style:{...INP,cursor:"pointer"},value:fd.projectType,onChange:e=>setF("projectType",e.target.value)},PROJECT_TYPES.map(t=>React.createElement("option",{key:t},t)))),
+                React.createElement("div",null,React.createElement("label",{style:LBL},"Status"),React.createElement("select",{style:{...INP,cursor:"pointer"},value:fd.status,onChange:e=>setF("status",e.target.value)},Object.keys(STATUS_COLORS).map(s=>React.createElement("option",{key:s},s))))
+              ),
+              React.createElement("div",{style:S.grid2},
+                React.createElement("div",null,React.createElement("label",{style:LBL},"Piece Type"),
+                React.createElement("div",{style:{display:"flex",flexWrap:"wrap",gap:5,marginTop:4}},
+                  PIECE_TYPES.map(p=>React.createElement("button",{
+                    key:p,type:"button",
+                    onClick:()=>setF("pieceType",(Array.isArray(fd.pieceType)?fd.pieceType:[]).includes(p)?(Array.isArray(fd.pieceType)?fd.pieceType:[]).filter(x=>x!==p):[...(Array.isArray(fd.pieceType)?fd.pieceType:[]),p]),
+                    style:{padding:"4px 10px",borderRadius:99,border:"1.5px solid",fontSize:11,cursor:"pointer",fontFamily:"inherit",transition:"all 0.15s",
+                      background:(Array.isArray(fd.pieceType)?fd.pieceType:[]).includes(p)?"#c9a96e":"transparent",
+                      color:(Array.isArray(fd.pieceType)?fd.pieceType:[]).includes(p)?"#fff":"#8b6914",
+                      borderColor:(Array.isArray(fd.pieceType)?fd.pieceType:[]).includes(p)?"#c9a96e":"#d4c4a0"
+                    }
+                  },p))
+                )
+              ),
+                React.createElement("div",null,React.createElement("label",{style:LBL},"Metal"),React.createElement("select",{style:{...INP,cursor:"pointer"},value:fd.metal,onChange:e=>setF("metal",e.target.value)},React.createElement("option",{value:""},"Select..."),METALS.map(m=>React.createElement("option",{key:m},m))))
+              ),
+              React.createElement("div",{style:S.grid2},
+                React.createElement("div",null,React.createElement("label",{style:LBL},"Budget"),React.createElement("input",{style:INP,value:fd.budget,onChange:e=>setF("budget",e.target.value),placeholder:"e.g. $1,500"})),
+                React.createElement("div",null,React.createElement("label",{style:LBL},"Deadline"),React.createElement("input",{style:INP,type:"date",value:fd.deadline,onChange:e=>setF("deadline",e.target.value)}))
+              ),
+              React.createElement("label",{style:LBL},"What They Want"),
+              React.createElement("textarea",{style:{...INP,minHeight:70,resize:"vertical"},value:fd.description,onChange:e=>setF("description",e.target.value),placeholder:"Describe the piece they want..."}),
+              fd.hasHeirloom&&React.createElement("div",null,
+                React.createElement("label",{style:LBL},"Heirloom / Pieces Bringing"),
+                React.createElement("textarea",{style:{...INP,minHeight:60,resize:"vertical"},value:fd.heirloomDetails,onChange:e=>setF("heirloomDetails",e.target.value),placeholder:"Describe what they are bringing in..."})
+              ),
+              React.createElement("label",{style:LBL},"Consultation Notes"),
+              React.createElement("textarea",{style:{...INP,minHeight:80,resize:"vertical"},value:fd.consultNotes,onChange:e=>setF("consultNotes",e.target.value)}),
+              err&&React.createElement("div",{style:{background:"#fdf0f0",border:"1px solid #e8b0b0",borderRadius:8,padding:12,marginTop:12,fontSize:13,color:"#b05050"}},err),
+              React.createElement("div",{style:{display:"flex",gap:10,marginTop:20}},
+                React.createElement("button",{onClick:handleSave,style:{background:"#c9a96e",color:"#fff",border:"none",borderRadius:8,padding:"12px 28px",fontFamily:"inherit",fontSize:12,letterSpacing:1,textTransform:"uppercase",cursor:"pointer",flex:1}},"Save Client"),
+                React.createElement("button",{onClick:()=>{setStep("record");setTranscript("");setFd({...defaultClient()});setErr("");},style:{background:"transparent",color:"#8b6914",border:"1px solid #c9a96e",borderRadius:8,padding:"12px 20px",fontFamily:"inherit",fontSize:12,letterSpacing:1,textTransform:"uppercase",cursor:"pointer"}},"Re-record")
+              )
+            )
+          )
+        );
+      };
+
+      return React.createElement('div',{style:S.app},
+        // HEADER
+        React.createElement('div',{style:S.header},
+          React.createElement('div',{style:{display:"flex",alignItems:"center",gap:8}},
+            React.createElement(Diamond),
+            React.createElement('span',{style:S.logo},"Emmerson Jewels"),
+            React.createElement('span',{style:{fontSize:9,marginLeft:8,letterSpacing:1,textTransform:"uppercase",color:syncStatus==="live"?"#5a9a6a":syncStatus==="error"?"#b05050":"#aaa",display:"flex",alignItems:"center",gap:4}},
+              React.createElement('span',{style:{width:6,height:6,borderRadius:"50%",background:syncStatus==="live"?"#5a9a6a":syncStatus==="error"?"#b05050":"#ccc",display:"inline-block"}}),
+              syncStatus==="live"?"Live · Synced with Emma":syncStatus==="error"?"Connection error":"Connecting…"
+            ),
+            React.createElement('span',{style:{fontSize:10,color:"#c9a96e",letterSpacing:2,marginLeft:4,textTransform:"uppercase"}},"Studio")
+          ),
+          React.createElement('div',{style:{display:"flex",gap:4}},
+            React.createElement('button',{style:S.navBtn(view==="dashboard"),onClick:()=>setView("dashboard")},"Dashboard"),
+            React.createElement('button',{style:S.navBtn(view==="list"||view==="client"),onClick:()=>setView("list")},"Clients"),
+            React.createElement('button',{style:{...S.btnSecondary,display:"flex",alignItems:"center",gap:6},onClick:()=>setShowVoice(true)},"🎤 Record"),
+            React.createElement('button',{style:S.btnPrimary,onClick:()=>{setDraft(defaultClient());setView("new");}},"+ New")
+          ),
+          React.createElement('div',{style:{position:"relative"}},
+            React.createElement('button',{style:{background:"none",border:"none",cursor:"pointer",padding:"4px 8px",fontSize:18},onClick:()=>setShowNotifPanel(p=>!p)},
+              "🔔",
+              notifications.length>0&&React.createElement('span',{style:{position:"absolute",top:0,right:0,background:"#b05050",color:"#fff",borderRadius:10,fontSize:9,padding:"1px 5px",fontFamily:"sans-serif"}},notifications.length)
+            ),
+            showNotifPanel&&React.createElement(NotifPanel)
+          )
+        ),
+        showNotifPanel&&React.createElement('div',{style:{position:"fixed",inset:0,zIndex:150},onClick:()=>setShowNotifPanel(false)}),
+        showVoice&&React.createElement(VoiceRecorder),
+        lightbox&&React.createElement('div',{
+          style:{position:"fixed",inset:0,background:"rgba(0,0,0,0.92)",zIndex:400,display:"flex",alignItems:"center",justifyContent:"center",cursor:"zoom-out"},
+          onClick:()=>setLightbox(null)
+        },
+          React.createElement('img',{src:lightbox,style:{maxWidth:"92vw",maxHeight:"92vh",objectFit:"contain",borderRadius:4,boxShadow:"0 8px 40px rgba(0,0,0,0.6)"}}),
+          React.createElement('button',{
+            onClick:()=>setLightbox(null),
+            style:{position:"absolute",top:20,right:24,background:"none",border:"none",color:"white",fontSize:28,cursor:"pointer",lineHeight:1}
+          },"x")
+        ),
+        view==="dashboard"&&React.createElement(Dashboard),
+        view==="list"&&React.createElement(ClientList),
+        view==="client"&&selected&&React.createElement(ClientDetail,{client:selected}),
+        view==="new"&&draft&&React.createElement(ClientForm,{data:draft,onSave:d=>{saveClient(d);setSelectedId(d.id);setView("client");},onCancel:()=>{setDraft(null);setView(selectedId?"client":"list");}})
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App));
+  </script>
+</body>
+</html>
